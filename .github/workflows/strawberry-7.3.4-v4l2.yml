@@ -56,6 +56,20 @@ jobs:
           cmake --build pahole-build --parallel 4 --target pahole
           install -Dm755 pahole-build/pahole "$RUNNER_TEMP/pahole/bin/pahole"
           printf '%s\n%s\n' "$RUNNER_TEMP/llvm/bin" "$RUNNER_TEMP/pahole/bin" >> "$GITHUB_PATH"
+      - name: Match the release's OpenSSL build capability
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 'https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz' -o openssl.tar.gz
+          echo '603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a  openssl.tar.gz' | sha256sum -c
+          tar -xzf openssl.tar.gz
+          cd openssl-3.5.9
+          ./config no-shared no-tests --openssldir=/etc/ssl
+          make -s -j4 build_sw
+          install -Dm755 apps/openssl "$RUNNER_TEMP/openssl-bin/openssl"
+          "$RUNNER_TEMP/openssl-bin/openssl" version
+          "$RUNNER_TEMP/openssl-bin/openssl" list -key-managers | grep ML-DSA-87
+          printf '%s\n' "$RUNNER_TEMP/openssl-bin" >> "$GITHUB_PATH"
       - name: Build and verify kernel and complete module set
         run: |
           set -euo pipefail
