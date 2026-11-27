@@ -1,0 +1,81 @@
+name: Strawberry 7.3.4 FullLTO V4L2
+on:
+  push:
+    branches: [strawberry-7.3.4-v4l2-exp1]
+    paths:
+      - .github/workflows/strawberry-7.3.4-v4l2.yml
+      - strawberry-7.3.4-actions-kit.zip
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: strawberry-7.3.4-v4l2-exp1
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'sscaamz/testing' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify build kit
+        run: |
+          set -euo pipefail
+          echo 'd1e55ee1e35613ddcfbf0f8a924bdf594d89098232d0a67cfdccf652c20d606d  strawberry-7.3.4-actions-kit.zip' | sha256sum -c
+          unzip -q strawberry-7.3.4-actions-kit.zip
+      - name: Install dependencies and allocate temporary FullLTO swap
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison bc cmake pkg-config libelf-dev libdw-dev libssl-dev zlib1g-dev libzstd-dev libjemalloc2 zstd cpio kmod zip patch
+          test "$(awk '/MemTotal:/ {print $2}' /proc/meminfo)" -ge 14000000
+          test "$(df -B1 --output=avail / | tail -1)" -ge 45000000000
+          sudo fallocate -l 24G /swap-strawberry
+          sudo chmod 600 /swap-strawberry
+          sudo mkswap /swap-strawberry
+          sudo swapon /swap-strawberry
+          free -h
+      - name: Install Clang and LLD 23.1.4 and pahole 1.32
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.4/LLVM-23.1.4-Linux-X64.tar.zst' -o llvm.tar.zst
+          echo 'efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378  llvm.tar.zst' | sha256sum -c
+          mkdir -p llvm pahole-src
+          zstd -d --long=30 -c llvm.tar.zst | tar -xf - -C llvm --strip-components=1 --wildcards '*/bin/clang' '*/bin/clang++' '*/bin/clang-23' '*/bin/ld.lld' '*/bin/lld' '*/bin/llvm-ar' '*/bin/llvm-link' '*/bin/llvm-nm' '*/bin/llvm-objcopy' '*/bin/llvm-objdump' '*/bin/llvm-readelf' '*/bin/llvm-strip' '*/lib/clang/*'
+          rm llvm.tar.zst
+          curl -fLsS --retry 3 'https://deb.debian.org/debian/pool/main/d/dwarves/dwarves_1.32.orig.tar.xz' -o pahole.tar.xz
+          echo '319cbf319e9fc92065a5407ce47eb868d73566f3d4840a56832734e4579df947  pahole.tar.xz' | sha256sum -c
+          tar -xJf pahole.tar.xz --strip-components=1 -C pahole-src
+          cmake -S pahole-src -B pahole-build -D CMAKE_BUILD_TYPE=Release -D BUILD_SHARED_LIBS=OFF
+          cmake --build pahole-build --parallel 4 --target pahole
+          install -Dm755 pahole-build/pahole "$RUNNER_TEMP/pahole/bin/pahole"
+          printf '%s\n%s\n' "$RUNNER_TEMP/llvm/bin" "$RUNNER_TEMP/pahole/bin" >> "$GITHUB_PATH"
+      - name: Build and verify kernel and complete module set
+        run: |
+          set -euo pipefail
+          mkdir -p strawberry-package
+          export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+          export MALLOC_CONF=narenas:1,dirty_decay_ms:0,muzzy_decay_ms:0,background_thread:false
+          bash strawberry-7.3.4/build.sh 2>&1 | tee strawberry-package/build.log
+      - name: Upload verified install package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strawberry-7.3.4-v4l2-exp1
+          path: strawberry-package/strawberry-7.3.4-v4l2-exp1.zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload build log after failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strawberry-7.3.4-build-log
+          path: strawberry-package/build.log
+          retention-days: 1
+          if-no-files-found: ignore
