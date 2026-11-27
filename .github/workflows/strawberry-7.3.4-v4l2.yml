@@ -74,6 +74,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p strawberry-package
+          # The released kernel was configured with no Rust compiler available.
+          export MAKEFLAGS="RUSTC=false"
           export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
           export MALLOC_CONF=narenas:1,dirty_decay_ms:0,muzzy_decay_ms:0,background_thread:false
           bash strawberry-7.3.4/build.sh 2>&1 | tee strawberry-package/build.log
