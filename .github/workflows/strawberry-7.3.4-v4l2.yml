@@ -47,7 +47,7 @@ jobs:
           curl -fLsS --retry 3 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.4/LLVM-23.1.4-Linux-X64.tar.zst' -o llvm.tar.zst
           echo 'efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378  llvm.tar.zst' | sha256sum -c
           mkdir -p llvm pahole-src
-          zstd -d --long=30 -c llvm.tar.zst | tar -xf - -C llvm --strip-components=1 --wildcards '*/bin/clang' '*/bin/clang++' '*/bin/clang-23' '*/bin/ld.lld' '*/bin/lld' '*/bin/llvm-ar' '*/bin/llvm-link' '*/bin/llvm-nm' '*/bin/llvm-objcopy' '*/bin/llvm-objdump' '*/bin/llvm-readelf' '*/bin/llvm-strip' '*/lib/clang/*'
+          zstd -d --long=30 -c llvm.tar.zst | tar -xf - -C llvm --strip-components=1 --wildcards '*/bin/clang' '*/bin/clang++' '*/bin/clang-23' '*/bin/ld.lld' '*/bin/lld' '*/bin/llvm-ar' '*/bin/llvm-link' '*/bin/llvm-nm' '*/bin/llvm-objcopy' '*/bin/llvm-objdump' '*/bin/llvm-readelf' '*/bin/llvm-readobj' '*/bin/llvm-strip' '*/lib/clang/*'
           rm llvm.tar.zst
           curl -fLsS --retry 3 'https://deb.debian.org/debian/pool/main/d/dwarves/dwarves_1.32.orig.tar.xz' -o pahole.tar.xz
           echo '319cbf319e9fc92065a5407ce47eb868d73566f3d4840a56832734e4579df947  pahole.tar.xz' | sha256sum -c
@@ -74,6 +74,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p strawberry-package
+          for tool in clang clang++ ld.lld llvm-ar llvm-link llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip pahole openssl modinfo depmod; do
+            command -v "$tool"
+          done
+          llvm-readelf --version
+          llvm-strip --version
           # The released kernel was configured with no Rust compiler available.
           export MAKEFLAGS="RUSTC=false"
           export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
@@ -87,6 +92,26 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+      - name: Preserve verified binaries if ZIP packaging fails
+        if: failure()
+        run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/strawberry"
+          if ! test -s "$source/check/verification.json"; then exit 0; fi
+          mkdir -p strawberry-package/recovery
+          cp "$source/kbuild/arch/x86/boot/bzImage" "$source/kbuild/Module.symvers" "$source/kbuild/System.map" "$source/kbuild/.config" "$source/kbuild/modules.order" strawberry-package/recovery/
+          cp "$source/loopback/v4l2loopback.ko" "$source/check/verification.json" strawberry-package/recovery/
+          cp -a "$source/dist/." strawberry-package/recovery/
+          (cd "$source/kbuild" && find . -name '*.ko' -print0 | tar --null -T - -cf - | zstd -q -T2 -10) > strawberry-package/recovery/verified-in-tree-modules.tar.zst
+      - name: Upload verified recovery files when needed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strawberry-7.3.4-verified-recovery
+          path: strawberry-package/recovery/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: ignore
       - name: Upload build log after failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
