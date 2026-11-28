@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: strawberry-7.3.4-v4l2-exp1
+  group: strawberry-7.3.4-v4l2-rerun
   cancel-in-progress: false
 jobs:
   build:
@@ -83,6 +83,13 @@ jobs:
           export MAKEFLAGS="RUSTC=false"
           export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
           export MALLOC_CONF=narenas:1,dirty_decay_ms:0,muzzy_decay_ms:0,background_thread:false
+          (while sleep 120; do
+             date -u
+             free -m
+             ps -C ld.lld -o pid,etime,time,pcpu,pmem,state || true
+           done) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
           bash strawberry-7.3.4/build.sh 2>&1 | tee strawberry-package/build.log
       - name: Upload verified install package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
