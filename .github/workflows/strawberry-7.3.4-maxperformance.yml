@@ -1,0 +1,137 @@
+name: Strawberry 7.3.4 FullLTO MaxPerformance
+on:
+  push:
+    branches: [strawberry-7.3.4-maxperformance]
+    paths:
+      - .github/workflows/strawberry-7.3.4-maxperformance.yml
+      - strawberry-7.3.4-maxperformance-kit.zip
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: strawberry-7.3.4-maxperformance
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'sscaamz/testing' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify build kit
+        run: |
+          set -euo pipefail
+          echo 'cfc7c09d0d4597b91907efefb3a54b40561f32f39b4bbf3b553f31b60cefeb1e  strawberry-7.3.4-maxperformance-kit.zip' | sha256sum -c
+          unzip -q strawberry-7.3.4-maxperformance-kit.zip
+      - name: Install dependencies and allocate temporary FullLTO swap
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison bc cmake pkg-config libelf-dev libdw-dev libssl-dev zlib1g-dev libzstd-dev libjemalloc2 zstd cpio kmod zip patch
+          test "$(awk '/MemTotal:/ {print $2}' /proc/meminfo)" -ge 14000000
+          test "$(df -B1 --output=avail / | tail -1)" -ge 45000000000
+          sudo fallocate -l 24G /swap-strawberry
+          sudo chmod 600 /swap-strawberry
+          sudo mkswap /swap-strawberry
+          sudo swapon /swap-strawberry
+          free -h
+      - name: Install Clang and LLD 23.1.4 and pahole 1.32
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.4/LLVM-23.1.4-Linux-X64.tar.zst' -o llvm.tar.zst
+          echo 'efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378  llvm.tar.zst' | sha256sum -c
+          mkdir -p llvm pahole-src
+          zstd -d --long=30 -c llvm.tar.zst | tar -xf - -C llvm --strip-components=1 --wildcards '*/bin/clang' '*/bin/clang++' '*/bin/clang-23' '*/bin/ld.lld' '*/bin/lld' '*/bin/llvm-ar' '*/bin/llvm-link' '*/bin/llvm-nm' '*/bin/llvm-objcopy' '*/bin/llvm-objdump' '*/bin/llvm-readelf' '*/bin/llvm-readobj' '*/bin/llvm-strip' '*/lib/clang/*'
+          rm llvm.tar.zst
+          curl -fLsS --retry 3 'https://deb.debian.org/debian/pool/main/d/dwarves/dwarves_1.32.orig.tar.xz' -o pahole.tar.xz
+          echo '319cbf319e9fc92065a5407ce47eb868d73566f3d4840a56832734e4579df947  pahole.tar.xz' | sha256sum -c
+          tar -xJf pahole.tar.xz --strip-components=1 -C pahole-src
+          cmake -S pahole-src -B pahole-build -D CMAKE_BUILD_TYPE=Release -D BUILD_SHARED_LIBS=OFF
+          cmake --build pahole-build --parallel 4 --target pahole
+          install -Dm755 pahole-build/pahole "$RUNNER_TEMP/pahole/bin/pahole"
+          printf '%s\n%s\n' "$RUNNER_TEMP/llvm/bin" "$RUNNER_TEMP/pahole/bin" >> "$GITHUB_PATH"
+      - name: Match the release's OpenSSL build capability
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 'https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz' -o openssl.tar.gz
+          echo '603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a  openssl.tar.gz' | sha256sum -c
+          tar -xzf openssl.tar.gz
+          cd openssl-3.5.9
+          ./config no-shared no-tests --openssldir=/etc/ssl
+          make -s -j4 build_sw
+          install -Dm755 apps/openssl "$RUNNER_TEMP/openssl-bin/openssl"
+          "$RUNNER_TEMP/openssl-bin/openssl" version
+          "$RUNNER_TEMP/openssl-bin/openssl" list -key-managers | grep ML-DSA-87
+          printf '%s\n' "$RUNNER_TEMP/openssl-bin" >> "$GITHUB_PATH"
+      - name: Build and verify kernel and complete module set
+        run: |
+          set -euo pipefail
+          mkdir -p strawberry-package
+          for tool in clang clang++ ld.lld llvm-ar llvm-link llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip pahole openssl modinfo depmod; do
+            command -v "$tool"
+          done
+          llvm-readelf --version
+          llvm-strip --version
+          # The released kernel was configured with no Rust compiler available.
+          export MAKEFLAGS="RUSTC=false"
+          export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+          export MALLOC_CONF=narenas:1,dirty_decay_ms:0,muzzy_decay_ms:0,background_thread:false
+          (while sleep 120; do
+             date -u
+             free -m
+             ps -C ld.lld -o pid,etime,time,pcpu,pmem,state || true
+           done) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+          # Reserve physical memory for the GitHub runner while using disk swap for FullLTO.
+          build_user=$(id -un)
+          sudo systemd-run --quiet --scope -p MemoryMax=12G -p MemorySwapMax=24G -- \
+            sudo -u "$build_user" -- env \
+              PATH="$PATH" MAKEFLAGS="$MAKEFLAGS" LD_PRELOAD="$LD_PRELOAD" MALLOC_CONF="$MALLOC_CONF" \
+              RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+              GITHUB_SERVER_URL="$GITHUB_SERVER_URL" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+              GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              nice -n 5 ionice -c2 -n6 bash strawberry-7.3.4/build.sh 2>&1 | tee strawberry-package/build.log
+      - name: Upload verified install package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strawberry-7.3.4-v4l2-MaxPerformance
+          path: strawberry-package/strawberry-7.3.4-v4l2-MaxPerformance.zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Preserve verified binaries if ZIP packaging fails
+        if: failure()
+        run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/strawberry"
+          if ! test -s "$source/check/verification.json"; then exit 0; fi
+          mkdir -p strawberry-package/recovery
+          cp "$source/kbuild/arch/x86/boot/bzImage" "$source/kbuild/Module.symvers" "$source/kbuild/System.map" "$source/kbuild/.config" "$source/kbuild/modules.order" strawberry-package/recovery/
+          cp "$source/loopback/v4l2loopback.ko" "$source/check/verification.json" strawberry-package/recovery/
+          cp -a "$source/dist/." strawberry-package/recovery/
+          (cd "$source/kbuild" && find . -name '*.ko' -print0 | tar --null -T - -cf - | zstd -q -T2 -10) > strawberry-package/recovery/verified-in-tree-modules.tar.zst
+      - name: Upload verified recovery files when needed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strawberry-7.3.4-maxperformance-recovery
+          path: strawberry-package/recovery/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload build log after failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strawberry-7.3.4-maxperformance-log
+          path: strawberry-package/build.log
+          retention-days: 1
+          if-no-files-found: ignore
