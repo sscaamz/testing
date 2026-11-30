@@ -90,7 +90,15 @@ jobs:
            done) &
           monitor_pid=$!
           trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
-          bash strawberry-7.3.4/build.sh 2>&1 | tee strawberry-package/build.log
+          # Reserve physical memory for the GitHub runner while using disk swap for FullLTO.
+          build_user=$(id -un)
+          sudo systemd-run --quiet --scope -p MemoryMax=12G -p MemorySwapMax=24G -- \
+            sudo -u "$build_user" -- env \
+              PATH="$PATH" MAKEFLAGS="$MAKEFLAGS" LD_PRELOAD="$LD_PRELOAD" MALLOC_CONF="$MALLOC_CONF" \
+              RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+              GITHUB_SERVER_URL="$GITHUB_SERVER_URL" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+              GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              nice -n 5 ionice -c2 -n6 bash strawberry-7.3.4/build.sh 2>&1 | tee strawberry-package/build.log
       - name: Upload verified install package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
